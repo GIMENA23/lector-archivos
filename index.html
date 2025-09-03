@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Lector de Archivos</title>
+  <style>
+    body {
+      font-family: system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+      margin:20px;
+      background:#f4f4f4;
+      color:#333;
+      display:flex;
+      justify-content:center;
+      align-items:center;
+      flex-direction:column;
+    }
+    .container {
+      width:min(100%,900px);
+      margin:20px;
+      padding:20px;
+      border:1px solid #ccc;
+      border-radius:12px;
+      background:#fff;
+      box-shadow:0 4px 8px rgba(0,0,0,.06);
+    }
+    #drop-area {
+      border:2px dashed #007bff;
+      border-radius:12px;
+      padding:36px;
+      margin-bottom:16px;
+      transition:background-color .3s;
+      text-align:center;
+    }
+    #drop-area.highlight { background:#e9f5ff; }
+    #file-input-label {
+      display:inline-block;
+      margin-top:10px;
+      padding:10px 20px;
+      background:#007bff;
+      color:#fff;
+      border-radius:8px;
+      cursor:pointer;
+    }
+    #file-input-label:hover { background:#0563c1; }
+    #file-info { margin-top:16px; }
+    #file-content {
+      margin-top:16px;
+      border:1px solid #eee;
+      padding:16px;
+      background:#fafafa;
+      border-radius:8px;
+    }
+    #viewer { width:100%; min-height:420px; }
+    .meta {
+      display:grid;
+      grid-template-columns:120px 1fr;
+      gap:8px;
+    }
+    .note { font-size:.9rem; color:#555; margin:.5rem 0; }
+    iframe { width:100%; height:70vh; border:0; border-radius:8px; }
+    img { max-width:100%; height:auto; border-radius:8px; }
+    pre { white-space:pre-wrap; word-wrap:break-word; }
+  </style>
+  <!-- Visor DOCX en el navegador -->
+  <script src="https://unpkg.com/mammoth@1.6.0/mammoth.browser.min.js"></script>
+</head>
+<body>
+  <div class="container">
+    <h1>Lector de Archivos</h1>
+    <p>Selecciona un archivo o arrástralo al área.</p>
+
+    <div id="drop-area">
+      <p>Arrastra y suelta un archivo aquí</p>
+      <p>— o —</p>
+      <!-- Input oculto -->
+      <input type="file" id="file-input" style="display:none;" />
+      <!-- Botón único -->
+      <label for="file-input" id="file-input-label">Subir archivo</label>
+    </div>
+
+    <div id="file-info">
+      <h3>Propiedades del archivo</h3>
+      <div class="meta">
+        <strong>Nombre:</strong><span id="file-name">—</span>
+        <strong>Tamaño:</strong><span id="file-size">—</span>
+        <strong>Tipo:</strong><span id="file-type">—</span>
+      </div>
+    </div>
+
+    <div id="file-content">
+      <h3>Contenido</h3>
+      <div id="viewer" class="note">El contenido aparecerá aquí…</div>
+    </div>
+  </div>
+
+  <script>
+    const dropArea = document.getElementById("drop-area");
+    const fileInput = document.getElementById("file-input");
+    const fileNameElement = document.getElementById("file-name");
+    const fileSizeElement = document.getElementById("file-size");
+    const fileTypeElement = document.getElementById("file-type");
+    const viewer = document.getElementById("viewer");
+
+    ["dragenter", "dragover", "dragleave", "drop"].forEach(evt => {
+      dropArea.addEventListener(evt, e => { e.preventDefault(); e.stopPropagation(); }, false);
+    });
+    ["dragenter", "dragover"].forEach(evt => {
+      dropArea.addEventListener(evt, () => dropArea.classList.add("highlight"), false);
+    });
+    ["dragleave", "drop"].forEach(evt => {
+      dropArea.addEventListener(evt, () => dropArea.classList.remove("highlight"), false);
+    });
+    dropArea.addEventListener("drop", e => {
+      const files = e.dataTransfer.files;
+      handleFiles(files);
+    }, false);
+
+    fileInput.addEventListener("change", e => handleFiles(e.target.files));
+
+    function handleFiles(files) {
+      if (!files || !files.length) return;
+      const file = files[0];
+
+      fileNameElement.textContent = file.name;
+      fileSizeElement.textContent = `${new Intl.NumberFormat().format(file.size)} bytes`;
+      fileTypeElement.textContent = file.type || detectMimeByName(file.name) || "desconocido";
+      viewer.innerHTML = "";
+
+      const mime = (file.type || "").toLowerCase();
+      const name = file.name.toLowerCase();
+
+      if (mime.startsWith("image/")) {
+        const reader = new FileReader();
+        reader.onload = e => { viewer.innerHTML = `<img src="${e.target.result}" alt="imagen">`; };
+        reader.readAsDataURL(file);
+      } else if (mime.startsWith("text/") || isPlainTextByName(name)) {
+        const reader = new FileReader();
+        reader.onload = e => {
+          const pre = document.createElement("pre");
+          pre.textContent = e.target.result;
+          viewer.replaceChildren(pre);
+        };
+        reader.readAsText(file);
+      } else if (mime === "application/pdf" || name.endsWith(".pdf")) {
+        const url = URL.createObjectURL(file);
+        viewer.innerHTML = `<iframe title="PDF" src="${url}#view=fitH" allow="fullscreen"></iframe>`;
+      } else if (
+        mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+        name.endsWith(".docx")
+      ) {
+        const reader = new FileReader();
+        reader.onload = async e => {
+          try {
+            const arrayBuffer = e.target.result;
+            const result = await window.mammoth.convertToHtml({ arrayBuffer });
+            const html = result.value;
+            viewer.innerHTML = `<div>${html}</div>`;
+            if (result.messages?.length) {
+              const ul = document.createElement("ul");
+              ul.className = "note";
+              ul.innerHTML = result.messages.map(m => `<li>${m.message}</li>`).join("");
+              viewer.appendChild(ul);
+            }
+          } catch (err) {
+            fallbackDownload(file, "No fue posible renderizar el DOCX en el navegador.");
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      } else if (mime === "application/msword" || name.endsWith(".doc")) {
+        fallbackDownload(file, "Los archivos .DOC no se pueden previsualizar en el navegador.");
+      } else {
+        fallbackDownload(file, "Tipo de archivo no compatible con previsualización.");
+      }
+    }
+
+    function fallbackDownload(file, msg) {
+      const url = URL.createObjectURL(file);
+      viewer.innerHTML = `
+        <p class="note">${msg}</p>
+        <p><a href="${url}" target="_blank" download="${file.name}">Abrir/descargar: ${file.name}</a></p>
+      `;
+    }
+
+    function isPlainTextByName(name) {
+      return [".txt",".md",".csv",".log",".json",".xml",".yaml",".yml",".css",".js",".ts",".html",".svg"].some(ext => name.endsWith(ext));
+    }
+    function detectMimeByName(name) {
+      if (name.endsWith(".pdf")) return "application/pdf";
+      if (name.endsWith(".png")) return "image/png";
+      if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+      if (name.endsWith(".gif")) return "image/gif";
+      if (name.endsWith(".webp")) return "image/webp";
+      if (name.endsWith(".svg")) return "image/svg+xml";
+      if (name.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      if (name.endsWith(".doc")) return "application/msword";
+      if (name.endsWith(".txt")) return "text/plain";
+      if (name.endsWith(".md")) return "text/markdown";
+      if (name.endsWith(".csv")) return "text/csv";
+      if (name.endsWith(".json")) return "application/json";
+      if (name.endsWith(".xml")) return "application/xml";
+      return "";
+    }
+  </script>
+</body>
+</html>
